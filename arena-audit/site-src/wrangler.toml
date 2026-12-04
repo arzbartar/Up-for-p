@@ -1,0 +1,112 @@
+name = "arena-live-sport"
+compatibility_date = "2024-12-30"
+compatibility_flags = ["nodejs_compat"]
+main = ".open-next/worker.js"
+
+[assets]
+directory = ".open-next/assets"
+binding = "ASSETS"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+redact_query_string = false
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+persist = true
+invocation_logs = true
+
+[observability.traces]
+enabled = false
+persist = true
+head_sampling_rate = 1
+
+# IMPORTANT — Cloudflare behavior: `wrangler deploy` (which runs on every
+# Git-connected build) treats this file as the single source of truth for
+# Plaintext vars and WIPES any Plaintext var set only in the dashboard on
+# every deploy. Secrets are the only exception. So every non-secret, public
+# value lives here — not in the dashboard.
+#
+# keep_vars=true stops `wrangler deploy` from touching any dashboard-set var
+# not listed below (e.g. SEED_INVITE_CODE, which is deliberately kept out of
+# this file since it's a bootstrap credential, not public info).
+keep_vars = true
+
+[vars]
+NEXT_PUBLIC_SUPABASE_URL = "https://ivfdsnewcwgktnecqslp.supabase.co"
+# Used to build absolute URLs in sitemap.xml, robots.txt, and Open Graph
+# tags on the archive pages — set this to your real deployed domain.
+NEXT_PUBLIC_SITE_URL = "https://arenalive.ir"
+# From Google Cloud Console → APIs & Services → Credentials → OAuth client
+# ID. Not secret by itself (it's visible in the browser redirect anyway),
+# so it's fine here as a Plaintext var.
+GOOGLE_CLIENT_ID = "300933707518-cs4ojlarrack6vd2jtjdk9623adhv5qf.apps.googleusercontent.com"
+# App worker (CF account #2) — signed stream redirects for the Android app.
+# URL is public; SECRET must be set as a Secret type in the dashboard, not here.
+APP_WORKER_URL = "https://migoon.ggff.net"
+# "Continue with Discord" — client id is public, lives here so dashboard
+# plaintext edits survive deploys. The secret must stay a dashboard Secret
+# (DISCORD_CLIENT_SECRET) — never put it in this file.
+DISCORD_CLIENT_ID = "1558909615863767130"
+
+# Persian-channel Referer spoofing (liveland) — user rule: ALWAYS keep this
+# in wrangler.toml so dashboard wipes can't remove it. Format:
+# host=https://referer/,host2=https://referer/
+REFERER_SOURCES = "stream1.liveland.af=https://liveland.af/,stream2.liveland.af=https://liveland.af/,stream3.liveland.af=https://liveland.af/"
+
+# Legal / GDPR pages (/imprint, /privacy, /dmca). EU law requires a real,
+# reachable operator name, address and email. Replace these placeholders.
+LEGAL_NAME = "Ali Ghahery"
+LEGAL_ADDRESS = "IRAN,Tehran"
+CONTACT_EMAIL = "ArenaLiveinfo@gmail.com"
+DMCA_EMAIL = "ArenaLiveinfo@gmail.com"
+# Cloudflare Web Analytics token (cookieless). Leave empty to disable, or
+# enable "automatic setup" for the domain in the Cloudflare dashboard.
+CF_BEACON_TOKEN = ""
+
+# Donofa donation integration. The donate button/link resolves in this order:
+#   1. DONATE_URL (below) — manual override, always wins
+#   2. Donofa API default goal's product link (needs DONOFA_API_KEY)
+# DONOFA_API_BASE — plaintext var (non-secret), .com from outside Iran.
+DONATE_URL = "https://donofa.com/arenalive"
+DONOFA_API_BASE = "https://api.donofa.com"
+#
+# DONOFA_API_KEY — deliberately NOT declared here, not even as "". Declaring a
+# plaintext var with the same name as a dashboard Secret makes Cloudflare
+# reject the secret with error 10053 (var/secret namespace collision). Just
+# set it once in the dashboard as a Secret type; keep_vars=true protects it.
+# Code treats a missing/empty key as "API disabled" — with DONATE_URL set
+# above, donations work fully without the key.
+
+# FOOTBALL_DATA_COMPETITIONS is optional — the app already falls back to a
+# sensible default competition list in code if it's not set here.
+
+# NOT included here on purpose — set as a dashboard Plaintext var
+# (keep_vars=true above protects it from being wiped):
+#   SEED_INVITE_CODE — the bootstrap invite code that lets the very first
+#   user register; anyone who knows it can join, so it isn't committed.
+#
+# Secrets (dashboard Secret type, never in this file):
+#   SUPABASE_SERVICE_ROLE_KEY, LIVE_SESSION_SECRET, FOOTBALL_DATA_API_TOKEN,
+#   GOOGLE_CLIENT_SECRET
+# Stream relay for http/CF-blocked IPTV origins (fastopen.live etc.): CF
+# egress gets 403/timeout from some panels, the Vercel relay reaches them.
+# Secret STREAM_PROXY_SECRET must match on both sides (dashboard Secret).
+STREAM_UPSTREAM_BASE = "https://arena-vercel-player.vercel.app"
+
+# Data worker (CF account #2, separate account to keep this site worker light).
+# Serves pre-minimized football data (matches/standings/match detail) with KV
+# caching — the site no longer fetches FotMob directly (CPU 1102 fix).
+# URL is public; the DATA_WORKER_TOKEN must be a dashboard Secret, never here.
+DATA_WORKER_URL = "https://arena-data.alighahery.workers.dev"
+
+# Cron triggers (CF dashboard wipes these on every Git build unless defined
+# HERE — same rule as [vars] above). Times in UTC.
+# NOTE: these are BACKUP triggers only. Production scheduling = cron-job.org
+# (autocreate / embed stream / end game). Keep them identical so the two
+# systems don't fight; dedupe in the routes makes double-fires harmless.
+# autocreate 00:00 UTC = 03:30 Tehran — creates tomorrow's match pages (user decision).
+# autostream every 30 min — fills stream slots before kickoff.
+# archive daily 01:00 UTC — refreshes archive pages.

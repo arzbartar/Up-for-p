@@ -1,0 +1,78 @@
+import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/utils/apiAuth";
+import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { toSafeErrorResponse } from "@/lib/utils/errors";
+
+/**
+ * Admin CRUD for per-channel quality variants (master playlist system).
+ * GET    ?channelId=            → list entries for one channel
+ * POST   { channelId, label, url, sortOrder? }
+ * DELETE ?id=
+ */
+export async function GET(req: NextRequest) {
+  try {
+    const auth = await requireAdmin(req);
+    if (auth.error) return auth.error;
+    const supabase = getSupabaseServerClient();
+    if (!supabase) return NextResponse.json({ error: "Not configured." }, { status: 503 });
+    const channelId = req.nextUrl.searchParams.get("channelId");
+    if (!channelId) return NextResponse.json({ error: "channelId required." }, { status: 400 });
+    const { data, error } = await supabase
+      .from("arena_live_channel_qualities")
+      .select("id, label, url, sort_order")
+      .eq("channel_id", channelId)
+      .order("sort_order", { ascending: true });
+    if (error) throw new Error("Lookup failed.");
+    return NextResponse.json({ qualities: data ?? [] });
+  } catch (err) {
+    return toSafeErrorResponse(err);
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const auth = await requireAdmin(req);
+    if (auth.error) return auth.error;
+    const supabase = getSupabaseServerClient();
+    if (!supabase) return NextResponse.json({ error: "Not configured." }, { status: 503 });
+    const b = (await req.json().catch(() => null)) as {
+      channelId?: string; label?: string; url?: string; sortOrder?: number;
+    } | null;
+    if (!b?.channelId || !b.label?.trim() || !b.url?.trim()) {
+      return NextResponse.json({ error: "channelId, label and url are required." }, { status: 400 });
+    }
+    const { data, error } = await supabase
+      .from("arena_live_channel_qualities")
+      .insert({
+        channel_id: b.channelId,
+        label: b.label.trim(),
+        url: b.url.trim(),
+        sort_order: b.sortOrder ?? 0,
+      } as never)
+      .select()
+      .single();
+    if (error) throw new Error("Could not create quality entry.");
+    return NextResponse.json({ quality: data });
+  } catch (err) {
+    return toSafeErrorResponse(err);
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const auth = await requireAdmin(req);
+    if (auth.error) return auth.error;
+    const supabase = getSupabaseServerClient();
+    if (!supabase) return NextResponse.json({ error: "Not configured." }, { status: 503 });
+    const id = req.nextUrl.searchParams.get("id");
+    if (!id) return NextResponse.json({ error: "id required." }, { status: 400 });
+    const { error } = await supabase
+      .from("arena_live_channel_qualities")
+      .delete()
+      .eq("id", id);
+    if (error) throw new Error("Could not delete quality entry.");
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return toSafeErrorResponse(err);
+  }
+}

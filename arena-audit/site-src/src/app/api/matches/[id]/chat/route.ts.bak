@@ -1,0 +1,154 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { requireUser } from "@/lib/utils/apiAuth";
+import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { toSafeErrorResponse } from "@/lib/utils/errors";
+import { rateLimit, tooManyRequests } from "@/lib/utils/rateLimit";
+
+interface ChatRow {
+  id: string;
+  user_id: string | null;
+  display_name: string | null;
+  message: string;
+  created_at: string;
+}
+
+export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = await params;
+    const supabase = getSupabaseServerClient();
+    if (!supabase) return NextResponse.json({ messages: [] });
+
+    let since = req.nextUrl.searchParams.get("since");
+    // PostgREST rejects malformed timestamps with 400, and the client keeps
+    // polling with the SAME broken `since` forever (it only advances on
+    // success) — an endless 400 loop. Normalize, and fall back to "no since"
+    // (fresh window) instead of erroring.
+    if (since) {
+      const t = Date.parse(since);
+      if (Number.isNaN(t)) since = null;
+      else since = new Date(t).toISOString();
+    }
+
+    let query = supabase
+      .from("arena_live_chat_messages")
+      .select("id, user_id, display_name, message, created_at")
+      .eq("match_id", id)
+      .order("created_at", { ascending: true })
+      .limit(100);
+
+    if (since) query = query.gt("created_at", since);
+
+    const { data, error } = await query;
+    if (error) throw new Error("Could not load chat.");
+
+    return NextResponse.json({ messages: (data ?? []) as ChatRow[] });
+  } catch (err) {
+    return toSafeErrorResponse(err);
+  }
+}
+
+const messageInput = z.object({
+  message: z.string().trim().min(1).max(500),
+});
+
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = await params;
+    const auth = await requireUser(req);
+    if (auth.error) return auth.error;
+
+    const supabase = getSupabaseServerClient();
+    if (!supabase) return NextResponse.json({ error: "Not configured." }, { status: 503 });
+
+    const parsed = messageInput.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) {
+      return NextResponse.json({ error: "Message must be 1–500 characters." }, { status: 400 });
+    }
+
+    // Anti-spam: max 5 messages per 10s and 40 per 5 min, per account.
+    const burst = await rateLimit(`chat:burst:${auth.session.userId}`, 5, 10);
+    if (!burst.allowed) return tooManyRequests(burst.retryAfter, "Slow down a bit, you're sending messages too fast.");
+    const sustained = await rateLimit(`chat:min:${auth.session.userId}`, 40, 5 * 60);
+    if (!sustained.allowed) return tooManyRequests(sustained.retryAfter, "Slow down a bit, you're sending messages too fast.");
+
+    // Snapshot the sender's current name onto the message, so rendering
+    // the chat doesn't need a join on every read.
+    const { data: profile } = await supabase
+      .from("arena_live_users")
+      .select("display_name, username, is_muted")
+      .eq("id", auth.session.userId)
+      .maybeSingle();
+
+    const p = profile as { display_name: string | null; username: string; is_muted: boolean } | null;
+    if (p?.is_muted) {
+      return NextResponse.json({ error: "You've been muted from chat." }, { status: 403 });
+    }
+
+    const { data, error } = await supabase
+      .from("arena_live_chat_messages")
+      .insert({
+        match_id: id,
+        user_id: auth.session.userId,
+        display_name: p?.display_name || p?.username || auth.session.username,
+        message: parsed.data.message,
+      } as never)
+      .select("id, user_id, display_name, message, created_at")
+      .single();
+
+    if (error) throw new Error("Could not send message.");
+
+    // Discord bridge. Must be AWAITED (with its own timeout): on Cloudflare
+    // Workers a fire-and-forget fetch after the response is returned is
+    // cancelled before it completes, so the message never reached Discord.
+    await bridgeToDiscord(id, data as ChatRow).catch(() => {});
+
+    return NextResponse.json({ message: data as ChatRow });
+  } catch (err) {
+    return toSafeErrorResponse(err);
+  }
+}
+
+async function bridgeToDiscord(matchId: string, msg: ChatRow) {
+  const supabase = getSupabaseServerClient();
+  if (!supabase) return;
+  const { data } = await supabase
+    .from("arena_live_settings")
+    .select("value")
+    .eq("key", "discord_config")
+    .maybeSingle();
+  const row = data as { value: string } | null;
+  if (!row?.value) return;
+  let cfg: { chatBridge?: boolean; chatWebhookUrl?: string };
+  try {
+    cfg = JSON.parse(row.value);
+  } catch {
+    return;
+  }
+  if (cfg.chatBridge !== true || !cfg.chatWebhookUrl) return;
+  let matchTitle = "";
+  try {
+    const { data: m } = await supabase
+      .from("arena_live_matches")
+      .select("title, home_team, away_team")
+      .eq("id", matchId)
+      .maybeSingle();
+    const mm = m as { title: string; home_team: string | null; away_team: string | null } | null;
+    matchTitle = mm ? mm.title || `${mm.home_team ?? ""} vs ${mm.away_team ?? ""}` : "";
+  } catch {
+    /* title is cosmetic */
+  }
+  const payload: Record<string, unknown> = {
+    username: `${msg.display_name} — ARENA LIVE`,
+    content: matchTitle ? `**${matchTitle}**\n${msg.message}` : msg.message,
+    // suppress mentions: chat bridge must not become a ping cannon
+    allowed_mentions: { parse: [] },
+  };
+  await fetch(cfg.chatWebhookUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    // AbortSignal.timeout keeps a hanging Discord call from stalling the chat API
+    signal: AbortSignal.timeout(5000),
+  });
+}

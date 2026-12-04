@@ -1,0 +1,24 @@
+import { NextRequest, NextResponse } from "next/server";
+import { requireUser } from "@/lib/utils/apiAuth";
+import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { toSafeErrorResponse } from "@/lib/utils/errors";
+import { getViewerCount } from "@/lib/utils/viewerCount";
+
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const auth = await requireUser(req);
+    if (auth.error) return auth.error;
+
+    const { id } = await params;
+    const supabase = getSupabaseServerClient();
+    if (!supabase) return NextResponse.json({ count: 0 });
+
+    await supabase
+      .from("arena_live_match_presence")
+      .upsert({ match_id: id, user_id: auth.session.userId, last_seen: new Date().toISOString() } as never);
+
+    return NextResponse.json({ count: await getViewerCount(supabase, id) });
+  } catch (err) {
+    return toSafeErrorResponse(err);
+  }
+}

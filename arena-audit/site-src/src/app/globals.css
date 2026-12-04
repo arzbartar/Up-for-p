@@ -1,0 +1,86 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+* {
+  border-color: theme("colors.void.700");
+}
+
+html,
+body {
+  background-color: theme("colors.void.950");
+  color: theme("colors.mist.100");
+}
+
+body {
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background-color: theme("colors.ion.500" / 30%);
+}
+
+:focus-visible {
+  outline: 2px solid theme("colors.ion.500");
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Thin rotating rainbow-neon border around the whole app. Uses a fixed
+   overlay ring (mask-composite "punches out" the inside, leaving only a
+   thin border-width band) with a conic-gradient that spins via an
+   animated custom property, so the colors visibly rotate rather than
+   just sitting static. */
+@property --neon-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes neon-spin {
+  to {
+    --neon-angle: 360deg;
+  }
+}
+
+.neon-frame {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  pointer-events: none;
+  padding: 3px;
+  background: conic-gradient(
+    from var(--neon-angle),
+    #ff2d55,
+    #ff9500,
+    #ffd60a,
+    #34c759,
+    #64d2ff,
+    #5e5ce6,
+    #bf5af2,
+    #ff2d55
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: neon-spin 6s linear infinite;
+  filter: saturate(1.5);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
